@@ -12,6 +12,12 @@ CXXFLAGS += -DENABLE_WIN_STATS   # per-device window counters (kodiak_arm.cc)
 endif
 SDS_OBJ = sun4m.o esp.o scsi.o lance.o dbri.o tcx.o cg14.o sparse_mem.o helper.o loadelf.o
 OBJ = kodiak_arm.o driver.o $(SDS_OBJ)
+# --display (x_display.cc): an X11 window, viewed over VNC (kodiak_vnc.sh)
+ifneq ($(wildcard /usr/include/X11/Xlib.h),)
+CXXFLAGS += -DKODIAK_X11
+LIBS += -lX11
+OBJ += x_display.o
+endif
 
 kodiak_arm: $(OBJ)
 	$(CXX) $(CXXFLAGS) $(OBJ) $(LIBS) -o $@

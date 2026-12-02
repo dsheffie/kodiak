@@ -46,6 +46,9 @@
 #include "scsi.hh"
 #include "tcx.hh"
 #include "keymap.hh"
+#ifdef KODIAK_X11
+#include "x_display.hh"
+#endif
 #include <deque>
 #include "win_service.h"
 
@@ -471,7 +474,7 @@ static bool attach_scsi(sun4m_t *m, const std::vector<std::string> &specs, scsi_
 }
 
 int main(int argc, char *argv[]) {
-  std::string rom, nvram, tcx_rom, fb_dump, kbd_input, input_fifo;
+  std::string rom, nvram, tcx_rom, fb_dump, kbd_input, input_fifo, display;
   uint64_t kbd_input_after = 0;
   bool cg14 = false;
   uint32_t cg14_depth = 0;
@@ -491,6 +494,7 @@ int main(int argc, char *argv[]) {
       ("cg14", po::bool_switch(&cg14), "a CG14 (SX) framebuffer on an 8 MB VSIMM in slot 3 (what NeXTSTEP drives on an SS-20)")
       ("cg14-depth", po::value<uint32_t>(&cg14_depth), "with --cg14: show the VRAM as 8 or 32 (XBGR) bits per pixel whatever the MCR says (NeXTSTEP: 32)")
       ("fb-dump", po::value<std::string>(&fb_dump), "with --tcx/--cg14: write the screen to this PPM file every few seconds when it changes (the board has no display)")
+      ("display", po::value<std::string>(&display), "with --tcx/--cg14: show the screen in a window on this X display (e.g. :3 from kodiak_vnc.sh, viewed over VNC); without --no-kbd its keyboard and mouse are the Sun keyboard and mouse (left Alt = Meta, NeXTSTEP's Command)")
       ("no-kbd", po::bool_switch(&no_kbd), "no keyboard: the console is ttya")
       ("kbd-input", po::value<std::string>(&kbd_input), "with --tcx/--cg14 and a keyboard: a file typed on the Sun keyboard (ASCII, US layout; \\n is Return, ^A-^Z are Control+letter)")
       ("kbd-input-after", po::value<uint64_t>(&kbd_input_after), "with --kbd-input: start typing this many seconds after the core starts")
@@ -544,6 +548,17 @@ int main(int argc, char *argv[]) {
   /* the framebuffer --fb-dump shows: the CG14 if there is one */
   framebuffer_t *fb = (board->cg14 != nullptr) ? static_cast<framebuffer_t *>(board->cg14) :
     static_cast<framebuffer_t *>(board->tcx);
+  if(not display.empty()) {
+#ifdef KODIAK_X11
+    if(fb == nullptr or not fb_dump.empty()) {
+      fprintf(stderr, "kodiak_arm: --display needs --tcx or --cg14, and not --fb-dump\n");
+      return 1;
+    }
+#else
+    fprintf(stderr, "kodiak_arm: built without X11 (no /usr/include/X11/Xlib.h): no --display\n");
+    return 1;
+#endif
+  }
   if(not attach_scsi(board, scsi_disks, scsi_dev_t::type_t::disk, 0) or
      not attach_scsi(board, scsi_cdroms, scsi_dev_t::type_t::cdrom, 6)) {
     return 1;
@@ -623,6 +638,16 @@ int main(int argc, char *argv[]) {
     fprintf(stderr, "kodiak_arm: the core is not ready after reset (status 0x%08x)\n", g_d->read32(REG_STATUS));
     return 1;
   }
+#ifdef KODIAK_X11
+  if(not display.empty()) {
+    /* a CG14's pixels are in DRAM (VRAM_OFF); a TCX's are in its model */
+    uint8_t *model_vram = (board->cg14 != nullptr) ? board->cg14->vram.data() : nullptr;
+    if(not x_display_start(display, fb, model_vram, phys_addr + VRAM_OFF, cg14_t::VRAM_SIZE)) {
+      return 1;
+    }
+  }
+  std::deque<x_input_t> x_in;
+#endif
   uint32_t sys_resets = g_d->read32(REG_SYS_RESETS);
   g_t0_ns = mono_ns();
   g_d->write32(REG_CONTROL, CTRL_RESUME);
@@ -726,6 +751,23 @@ int main(int argc, char *argv[]) {
 	g_d->write32(REG_SYS_RESET_ACK, n);
 	printf("\nkodiak_arm: system reset\n");
       }
+#ifdef KODIAK_X11
+      /* the --display window's keys and mouse join the keyboard queue (dropped
+       * with --no-kbd) */
+      x_display_input(&x_in);
+      for(const x_input_t &e : x_in) {
+	if(not kbd) {
+	  break;
+	}
+	if(e.mouse) {
+	  kbd_keys.push_back({true, 0, e.dx, e.dy, e.buttons});
+	}
+	else if(usb_to_sun(e.usb) != 0) {
+	  push_key(&kbd_keys, usb_to_sun(e.usb) | (e.down ? 0 : 0x80));
+	}
+      }
+      x_in.clear();
+#endif
       struct pollfd pfd = {0, POLLIN, 0};
       if(kbd) {
 	if(poll(&pfd, 1, 0) > 0) {
@@ -800,6 +842,9 @@ int main(int argc, char *argv[]) {
   if(tty) {
     tcsetattr(0, TCSANOW, &old_tio);
   }
+#ifdef KODIAK_X11
+  x_display_stop();
+#endif
 #ifdef ENABLE_WIN_STATS
   insns += g_d->read32(REG_INSNS) - last_insns;
   print_stats("total", false, mono_ns() - g_t0_ns, insns);

@@ -203,6 +203,27 @@ echo "move 10 0" > in.fifo      # mouse/keyboard commands: see kodiak_arm --help
 
 Finish Configure, then the second stage. Workspace then logs in as `me`, and `su` needs no password.
 
+**Interactive desktop over VNC.** `--display` replaces `--fb-dump`/`--input-fifo`: the CG14 screen
+goes to an X window, and that window's keyboard and mouse become the Sun keyboard and mouse.
+`arm/kodiak_vnc.sh` starts an Xtightvnc server on display `:3` (VNC port 5903, the board's
+`~/.vnc/passwd`). `kodiak_arm` builds with `--display` when the board has the X11 headers.
+
+```sh
+./kodiak_vnc.sh start
+DISPLAY=:3 XAUTHORITY=/home/root/.kodiakvnc.auth kodiak_arm -r obp.rom \
+  --nvram ss20_nvram_nodiag.bin --cg14 --cg14-depth 32 --display :3 \
+  --scsi-disk 3:ns33.img --scsi-cdrom 6:nextstep33_risc.iso
+```
+
+Then point a VNC viewer at `fpga.local:5903`.
+- Left Alt is Command (Sun Meta).
+- The guest accelerates the mouse, so its cursor drifts from yours. Push into a window edge to line
+  them up again.
+- OBP and the booter draw 8-bit pixels, which a 32-bit CG14 shows as four small copies. That's
+  expected, and the screen is right once the WindowServer starts.
+- It needs a bitstream that keeps CG14 VRAM in FPGA DRAM (built 2026-11-22 or later). With an older
+  one the window stays black.
+
 **Known problems:**
 - Every reboot that NeXTSTEP starts itself (fsck's automatic reboot, the installer's Restart) hangs
   in OBP's reset loop when a CG14 is present. `halt` is fine. After a hang, kill `kodiak_arm` and boot
