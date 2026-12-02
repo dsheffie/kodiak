@@ -1881,6 +1881,23 @@ TCX or cg6 on the SS-20.</p>
 <a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"move 10 0"</span><span class="w"> </span>&gt;<span class="w"> </span><span class="k">in</span>.fifo<span class="w">      </span><span class="c1"># mouse/keyboard commands: see kodiak_arm --help</span>
 </code></pre></div>
 <p>Finish Configure, then the second stage. Workspace then logs in as <code>me</code>, and <code>su</code> needs no password.</p>
+<p><strong>Interactive desktop over VNC.</strong> <code>--display</code> replaces <code>--fb-dump</code>/<code>--input-fifo</code>: the CG14 screen
+goes to an X window, and that window's keyboard and mouse become the Sun keyboard and mouse.
+<code>arm/kodiak_vnc.sh</code> starts an Xtightvnc server on display <code>:3</code> (VNC port 5903, the board's
+<code>~/.vnc/passwd</code>). <code>kodiak_arm</code> builds with <code>--display</code> when the board has the X11 headers.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>./kodiak_vnc.sh<span class="w"> </span>start
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="nv">DISPLAY</span><span class="o">=</span>:3<span class="w"> </span><span class="nv">XAUTHORITY</span><span class="o">=</span>/home/root/.kodiakvnc.auth<span class="w"> </span>kodiak_arm<span class="w"> </span>-r<span class="w"> </span>obp.rom<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span>--nvram<span class="w"> </span>ss20_nvram_nodiag.bin<span class="w"> </span>--cg14<span class="w"> </span>--cg14-depth<span class="w"> </span><span class="m">32</span><span class="w"> </span>--display<span class="w"> </span>:3<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span>--scsi-disk<span class="w"> </span><span class="m">3</span>:ns33.img<span class="w"> </span>--scsi-cdrom<span class="w"> </span><span class="m">6</span>:nextstep33_risc.iso
+</code></pre></div>
+<p>Then point a VNC viewer at <code>fpga.local:5903</code>.
+- Left Alt is Command (Sun Meta).
+- The guest accelerates the mouse, so its cursor drifts from yours. Push into a window edge to line
+  them up again.
+- OBP and the booter draw 8-bit pixels, which a 32-bit CG14 shows as four small copies. That's
+  expected, and the screen is right once the WindowServer starts.
+- It needs a bitstream that keeps CG14 VRAM in FPGA DRAM (built 2026-11-22 or later). With an older
+  one the window stays black.</p>
 <p><strong>Known problems:</strong>
 - Every reboot that NeXTSTEP starts itself (fsck's automatic reboot, the installer's Restart) hangs
   in OBP's reset loop when a CG14 is present. <code>halt</code> is fine. After a hang, kill <code>kodiak_arm</code> and boot
