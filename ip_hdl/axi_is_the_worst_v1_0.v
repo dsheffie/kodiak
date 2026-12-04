@@ -365,6 +365,7 @@ module axi_is_the_worst_v1_0 #
    /* Kodiak: the ARM's coherent-read doorbell (arm_snoop) and the IOMMU registers it
     * reads for the DVMA translation */
    wire [31:0]  w_snoop_seq, w_snoop_line, w_snoop_done_seq;
+   wire [31:0]  w_storm_ctrl, w_storm_base, w_storm_mask, w_storm_sleep, w_storm_count;   /* snoop_storm.sv (debug) */
    wire [31:0]  w_iommu_ctrl, w_iommu_base, w_sys_reset_cnt, w_sys_reset_ack;
    // staging-ring doorbells: S00_AXI (ARM) -> henry_soc engines
    wire [31:0]  w_ring_tx_cons, w_ring_rx_prod, w_ring_scsi_cq_cons, w_ring_scsi_rd_beats, w_ring_scsi_rd_seq;
@@ -497,6 +498,11 @@ module axi_is_the_worst_v1_0 #
 				       .sys_reset_ack(w_sys_reset_ack),
 				       .snoop_seq(w_snoop_seq),
 				       .snoop_line(w_snoop_line),
+				       .storm_ctrl(w_storm_ctrl),
+				       .storm_base(w_storm_base),
+				       .storm_mask(w_storm_mask),
+				       .storm_sleep(w_storm_sleep),
+				       .storm_count(w_storm_count),
 				       .ring_tx_cons(w_ring_tx_cons),
 				       .ring_rx_prod(w_ring_rx_prod),
 				       .ring_scsi_cq_cons(w_ring_scsi_cq_cons),
@@ -680,6 +686,9 @@ module axi_is_the_worst_v1_0 #
 			   {13'h0038, w_soc_mem_req_addr[22:0]} : w_soc_mem_req_addr;
    wire w_snoop_req_valid, w_snoop_req_ack, w_snoop_req_wbinv, w_snoop_done;
    wire [35:0] w_snoop_req_addr;
+   /* arm_snoop -> snoop_storm (debug traffic generator + arbiter) -> the L2 */
+   wire w_arm_snp_valid, w_arm_snp_ack, w_arm_snp_wbinv, w_arm_snp_done;
+   wire [35:0] w_arm_snp_addr;
 
    arm_snoop armsnoop0
      (
@@ -688,6 +697,27 @@ module axi_is_the_worst_v1_0 #
       .line(w_snoop_line),
       .seq(w_snoop_seq),
       .done_seq(w_snoop_done_seq),
+      .snoop_req_valid(w_arm_snp_valid),
+      .snoop_req_addr(w_arm_snp_addr),
+      .snoop_req_wbinv(w_arm_snp_wbinv),
+      .snoop_req_ack(w_arm_snp_ack),
+      .snoop_done(w_arm_snp_done)
+      );
+
+   snoop_storm snoopstorm0
+     (
+      .clk(s00_axi_aclk),
+      .reset(w_reset | w_rvcontrol[0]),
+      .ctrl(w_storm_ctrl),
+      .base(w_storm_base),
+      .mask(w_storm_mask),
+      .sleep(w_storm_sleep),
+      .count(w_storm_count),
+      .arm_req_valid(w_arm_snp_valid),
+      .arm_req_addr(w_arm_snp_addr),
+      .arm_req_wbinv(w_arm_snp_wbinv),
+      .arm_req_ack(w_arm_snp_ack),
+      .arm_done(w_arm_snp_done),
       .snoop_req_valid(w_snoop_req_valid),
       .snoop_req_addr(w_snoop_req_addr),
       .snoop_req_wbinv(w_snoop_req_wbinv),

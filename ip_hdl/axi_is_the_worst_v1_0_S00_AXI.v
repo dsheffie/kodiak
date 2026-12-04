@@ -117,6 +117,11 @@ module axi_is_the_worst_v1_0_S00_AXI #
     input  wire [31:0]			      scsi_dbg,        // shim debug viz (read at 0x38)
     output wire [31:0]			      snoop_seq,       // Kodiak: write 0x0D (after the line) starts a snoop
     output wire [31:0]			      snoop_line,      // Kodiak: write 0x0F = pa[35:4] of the line to snoop
+    output wire [31:0]			      storm_ctrl,      // Kodiak debug: snoop_storm ctrl (write 0x35)
+    output wire [31:0]			      storm_base,      // Kodiak debug: snoop_storm base line (write 0x36)
+    output wire [31:0]			      storm_mask,      // Kodiak debug: snoop_storm line mask (write 0x37)
+    output wire [31:0]			      storm_sleep,     // Kodiak debug: snoop_storm sleep cycles (write 0x38)
+    input  wire [31:0]			      storm_count,     // Kodiak debug: storm snoops done (read 0x35)
     // ---- staging-ring doorbells (docs/arm-device-protocol.md): write-only ----
     output wire [31:0]			      ring_tx_cons,      // 0x18
     output wire [31:0]			      ring_rx_prod,      // 0x19
@@ -444,6 +449,10 @@ module axi_is_the_worst_v1_0_S00_AXI #
    // SCSI completion (PS -> henry): the ARM writes these then echoes the doorbell.
    assign snoop_seq            = slv_reg13;        // write 0x0D (after 0x0F)
    assign snoop_line           = slv_reg15;        // write 0x0F
+   assign storm_ctrl           = slv_reg53;        // write 0x35 (snoop_storm.sv)
+   assign storm_base           = slv_reg54;        // write 0x36
+   assign storm_mask           = slv_reg55;        // write 0x37
+   assign storm_sleep          = slv_reg56;        // write 0x38
    assign sys_reset_ack        = slv_reg52;        // write 0x34
 
    // ---- ext flush page list: pulse the cycle AFTER the write (register settled).
@@ -1426,7 +1435,7 @@ module axi_is_the_worst_v1_0_S00_AXI #
 	  6'h32   : reg_data_out <= iommu_base;
 	  6'h33   : reg_data_out <= sys_reset_cnt;
 	  6'h34   : reg_data_out <= slv_reg52;   // sys_reset_ack
-	  6'h35   : reg_data_out <= 32'd0;
+	  6'h35   : reg_data_out <= storm_count;   // snoop_storm.sv
 	  6'h36   : reg_data_out <= l2_cache_hits[31:0];
 	  6'h37   : reg_data_out <= l2_cache_accesses[31:0];    // was l2_cache_hits[63:32]
 	  // 0x38 repurposed (was branch_faults[31:0]) -> SCSI shim debug viz.

@@ -25,6 +25,7 @@
  * diag-switch? true and runs the full 256 MB memory test -- MMU-bypass
  * stda/ldda, uncached, one memory round trip each: ~4 of the 7 minutes to a
  * Solaris prompt on the board. */
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -65,6 +66,10 @@ enum {
   REG_WIN_HELD = 0x21,   /* {held load pending, its recno[30:0]} */
   /* HW_TOPDOWN counters: write {high half, counter} to 0x24, read that half at 0x02 */
   REG_PMU_SEL = 0x24, REG_PMU_DATA = 0x02,
+  /* snoop_storm.sv (debug): ctrl {gap mask[31:16], wbinv, enable}, base pa[35:4], line mask;
+   * read 0x35 = storm snoops done */
+  REG_STORM_CTRL = 0x35, REG_STORM_BASE = 0x36, REG_STORM_MASK = 0x37, REG_STORM_COUNT = 0x35,
+  REG_STORM_SLEEP = 0x38,
 };
 static const uint32_t CTRL_RESET = 1u << 0, CTRL_RESUME = 1u << 1;
 static const uint32_t STATUS_READY = 1u << 0;   /* ready_for_resume */
@@ -77,15 +82,58 @@ static const uint64_t VRAM_OFF = 0x1c000000ULL;   /* the AXI wrapper's VRAM fold
 
 static Driver *g_d = nullptr;
 
+/* --elf: a bare-metal test's loadable segments (ELF32, big-endian SPARC) copied into guest
+ * RAM at their physical addresses, after the DRAM is cleared */
+static bool load_elf_ram(const std::string &path, uint8_t *ram) {
+  FILE *f = fopen(path.c_str(), "rb");
+  if(f == nullptr) {
+    perror(path.c_str());
+    return false;
+  }
+  std::vector<uint8_t> b;
+  uint8_t buf[65536];
+  size_t n;
+  while((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    b.insert(b.end(), buf, buf + n);
+  }
+  fclose(f);
+  auto be32 = [&](size_t o) -> uint32_t {
+    return (static_cast<uint32_t>(b[o]) << 24) | (static_cast<uint32_t>(b[o + 1]) << 16) |
+      (static_cast<uint32_t>(b[o + 2]) << 8) | b[o + 3];
+  };
+  auto be16 = [&](size_t o) -> uint32_t {
+    return (static_cast<uint32_t>(b[o]) << 8) | b[o + 1];
+  };
+  if(b.size() < 52 or memcmp(b.data(), "\177ELF\001\002", 6) != 0) {
+    fprintf(stderr, "kodiak_arm: %s is not a big-endian ELF32\n", path.c_str());
+    return false;
+  }
+  const uint32_t phoff = be32(28), phentsize = be16(42), phnum = be16(44);
+  for(uint32_t i = 0; i < phnum; i++) {
+    const size_t ph = phoff + i * phentsize;
+    if(ph + 32 > b.size() or be32(ph) != 1) {   /* PT_LOAD */
+      continue;
+    }
+    const uint32_t off = be32(ph + 4), pa = be32(ph + 12), filesz = be32(ph + 16), memsz = be32(ph + 20);
+    if(static_cast<uint64_t>(pa) + memsz > RAM_BYTES or static_cast<uint64_t>(off) + filesz > b.size()) {
+      fprintf(stderr, "kodiak_arm: %s: a segment outside guest RAM or the file\n", path.c_str());
+      return false;
+    }
+    memcpy(ram + pa, b.data() + off, filesz);
+    printf("kodiak_arm: --elf: %u bytes at pa 0x%08x\n", filesz, pa);
+  }
+  return true;
+}
+
 /* --pmu: the core's HW_TOPDOWN counters (superdupersparc core.sv, core_l1d_l1i.sv),
  * snapshotted when the console prints a C95_BEGIN / UB_BEGIN line and printed as
  * deltas at the matching *_END line.  The counters are 48 bits wide. */
-static const int N_PMU = 22;
+static const int N_PMU = 23;
 static const char *const g_pmu_names[N_PMU] = {
   "cycles", "retired", "allocated", "fe_lat", "fe_bw",
   "be_rob_full", "be_uq_full", "be_freelist", "be_oldest_first", "be_pending_fault",
   "be_other", "be_pairing", "not_active", nullptr, nullptr, nullptr,
-  "l1i_acc", "l1i_hit", "l1d_acc", "l1d_hit", "l2_acc", "l2_hit"
+  "l1i_acc", "l1i_hit", "l1d_acc", "l1d_hit", "l2_acc", "l2_hit", "l2_snp_absorb"
 };
 static uint64_t g_pmu_start[N_PMU];
 static std::string g_pmu_tag;
@@ -95,6 +143,13 @@ static uint32_t pmu_half(int i, bool hi) {
   /* the select and the value each cross two flop stages: a first read covers them */
   g_d->read32(REG_PMU_DATA);
   return g_d->read32(REG_PMU_DATA);
+}
+
+/* SIGTERM/SIGINT: leave the run loop, so the exit summary (window counts,
+ * the --storm snoop and D3-absorb counts) prints */
+static volatile sig_atomic_t g_stop = 0;
+static void stop_handler(int) {
+  g_stop = 1;
 }
 
 static uint64_t pmu_read(int i) {
@@ -361,6 +416,29 @@ static void snoop_line(uint64_t line) {
   ++g_snoops;
 }
 
+/* --dma-seq LINE:WORD:USEC: the load-load ordering test's DMA writer (sparc_tests
+ * ldld_dma.S BOARD=1, as ooo_core --dma-seq): every USEC the next number goes into
+ * the line at LINE (DRAM, then snooped out of the core's caches -- the guest only
+ * reads it, so the WBINV writes nothing back) and only then into WORD, which the
+ * guest reads uncached */
+static uint64_t g_seq_line = 0, g_seq_word = 0, g_seq_ns = 0, g_seq_next = 0;
+static uint32_t g_seq_n = 0;
+static void put_be32(uint64_t pa, uint32_t v) {
+  for(int k = 0; k < 4; k++) {
+    g_dram[pa + k] = static_cast<uint8_t>(v >> (8 * (3 - k)));
+  }
+}
+static void dma_seq_tick() {
+  if(g_seq_ns == 0 or mono_ns() < g_seq_next) {
+    return;
+  }
+  ++g_seq_n;
+  put_be32(g_seq_line, g_seq_n);
+  snoop_line(g_seq_line);
+  put_be32(g_seq_word, g_seq_n);
+  g_seq_next = mono_ns() + g_seq_ns;
+}
+
 static void dma_snoop(void *ctx, uint64_t pa, uint32_t len) {
   (void)ctx;
   for(uint64_t line = pa & ~15ULL; line < pa + len; line += 16) {
@@ -484,6 +562,10 @@ int main(int argc, char *argv[]) {
   uint64_t scsi_cmd_us = 250;
   bool no_esp_timing = false;
   bool pmu = false;
+  std::string storm, elf;
+  bool storm_drop = false;
+  uint32_t storm_sleep = 0;
+  std::string dma_seq;
   try {
     po::options_description desc("Options");
     desc.add_options()
@@ -504,6 +586,11 @@ int main(int argc, char *argv[]) {
       ("control", po::value<uint64_t>(&control), "physical address of the S00_AXI registers")
       ("scsi-cmd-us", po::value<uint64_t>(&scsi_cmd_us), "a SCSI target's command overhead in us (default 250): the ESP's interrupt waits for it")
       ("no-esp-timing", po::bool_switch(&no_esp_timing), "the ESP interrupts as soon as the model finishes a command")
+      ("storm", po::value<std::string>(&storm), "debug: snoop_storm.sv snoops hex PA:LINES[:GAPMASK] while the guest runs -- LINES (a power of two) lines from PA, the next GAPMASK & random cycles after each (default 0xff)")
+      ("elf", po::value<std::string>(&elf), "debug: a bare-metal ELF loaded into guest RAM (with a -r ROM stub that jumps to it)")
+      ("dma-seq", po::value<std::string>(&dma_seq), "debug: hex LINE:WORD:USEC, the load-load ordering test's DMA writer (sparc_tests/ldld_dma.S BOARD=1)")
+      ("storm-drop", po::bool_switch(&storm_drop), "with --storm: DROP snoops (dirty data discarded) instead of WBINV")
+      ("storm-sleep", po::value<uint32_t>(&storm_sleep), "with --storm: at least this many cycles between snoops (the GAPMASK jitter adds to it; GAPMASK 0 = exactly this)")
       ("pmu", po::bool_switch(&pmu), "print the core's HW_TOPDOWN counters over each C95_BEGIN..C95_END / UB_BEGIN..UB_END console span")
       ;
     po::variables_map vm;
@@ -591,6 +678,9 @@ int main(int argc, char *argv[]) {
   memset(g_dram, 0, DRAM_SIZE);
   memcpy(g_dram + PROM_OFF, board->prom, SUN4M_PROM_SIZE);
   printf("kodiak_arm: DRAM at 0x%llx, OBP loaded\n", static_cast<unsigned long long>(phys_addr));
+  if(not elf.empty() and not load_elf_ram(elf, g_dram)) {
+    return 1;
+  }
 
   /* the models' view of guest RAM: the DRAM itself */
   sparse_mem *mem = new sparse_mem();
@@ -648,6 +738,45 @@ int main(int argc, char *argv[]) {
   }
   std::deque<x_input_t> x_in;
 #endif
+  /* the storm's registers outlive a run: always set (or clear) them */
+  uint32_t storm_ctrl = 0;
+  if(not storm.empty()) {
+    uint64_t pa = 0, lines = 0, gap = 0xff;
+    char *e = nullptr;
+    pa = strtoull(storm.c_str(), &e, 16);
+    if(*e == ':') {
+      lines = strtoull(e + 1, &e, 16);
+    }
+    if(*e == ':') {
+      gap = strtoull(e + 1, &e, 16);
+    }
+    if(*e != '\0' or lines == 0 or (lines & (lines - 1)) != 0 or gap > 0xffff) {
+      fprintf(stderr, "kodiak_arm: --storm wants hex PA:LINES[:GAPMASK], LINES a power of two, GAPMASK <= 0xffff\n");
+      return 1;
+    }
+    g_d->write32(REG_STORM_BASE, static_cast<uint32_t>(pa >> 4));
+    g_d->write32(REG_STORM_MASK, static_cast<uint32_t>(lines - 1));
+    storm_ctrl = (static_cast<uint32_t>(gap) << 16) | (storm_drop ? 0u : 2u) | 1u;
+    printf("kodiak_arm: snoop storm: %s snoops of %llu lines from pa 0x%llx, sleep %u cycles + gap mask 0x%llx\n",
+	   storm_drop ? "DROP" : "WBINV", static_cast<unsigned long long>(lines),
+	   static_cast<unsigned long long>(pa & ~15ULL), storm_sleep, static_cast<unsigned long long>(gap));
+  }
+  g_d->write32(REG_STORM_SLEEP, storm_sleep);
+  g_d->write32(REG_STORM_CTRL, storm_ctrl);
+  if(not dma_seq.empty()) {
+    char *e = nullptr;
+    g_seq_line = strtoull(dma_seq.c_str(), &e, 16) & ~15ULL;
+    if(*e == ':') {
+      g_seq_word = strtoull(e + 1, &e, 16);
+    }
+    if(*e == ':') {
+      g_seq_ns = 1000 * strtoull(e + 1, &e, 16);
+    }
+    if(*e != '\0' or g_seq_ns == 0) {
+      fprintf(stderr, "kodiak_arm: --dma-seq wants hex LINE:WORD:USEC\n");
+      return 1;
+    }
+  }
   uint32_t sys_resets = g_d->read32(REG_SYS_RESETS);
   g_t0_ns = mono_ns();
   g_d->write32(REG_CONTROL, CTRL_RESUME);
@@ -706,7 +835,9 @@ int main(int argc, char *argv[]) {
   uint32_t last_insns = g_d->read32(REG_INSNS);
   uint64_t insns = 0, period_insns = 0, period_t0 = g_t0_ns;
 #endif
-  for(;;) {
+  signal(SIGTERM, stop_handler);
+  signal(SIGINT, stop_handler);
+  while(not g_stop) {
     /* the window, a batch at a time */
     for(int i = 0; i < 64; i++) {
       if(not win_service_one(&win)) {
@@ -717,6 +848,7 @@ int main(int argc, char *argv[]) {
       fprintf(stderr, "kodiak_arm: a bad window record, stopping\n");
       break;
     }
+    dma_seq_tick();
     if(board->now_ns(s) >= board->next_event_ns) {
       iommu_from_rtl(board);
       board->timer_event(s);
@@ -849,6 +981,14 @@ int main(int argc, char *argv[]) {
   insns += g_d->read32(REG_INSNS) - last_insns;
   print_stats("total", false, mono_ns() - g_t0_ns, insns);
 #endif
+  if(storm_ctrl != 0) {
+    g_d->write32(REG_STORM_CTRL, 0);
+    printf("kodiak_arm: snoop storm: %u snoops, %llu L1D writebacks absorbed (D3)\n",
+	   g_d->read32(REG_STORM_COUNT), static_cast<unsigned long long>(pmu_read(22)));
+  }
+  if(g_seq_ns != 0) {
+    printf("kodiak_arm: dma-seq: %u DMA writes\n", g_seq_n);
+  }
   printf("kodiak_arm: %llu NACKs, %llu NACKed records dropped\n", static_cast<unsigned long long>(win.nacks),
 	 static_cast<unsigned long long>(win.skipped));
   printf("kodiak_arm: %llu records (%llu stores, %llu reads, %llu atomics, %llu bus errors), %llu snoops\n",
