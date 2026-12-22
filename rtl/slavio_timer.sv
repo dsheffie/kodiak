@@ -111,20 +111,18 @@ module slavio_timer(clk, reset, sel, is_store, addr, mask, wdata, rdata, sys_irq
    logic [31:0] t_wv;
    logic [53:0] t_p;
    logic [5:0]  t_q;
-   integer      i;
    integer      t;
-   integer      w;
 
    always_comb
      begin
 	rdata = 128'd0;
-	for(i = 0; i < 2; i = i + 1)
+	for(integer i = 0; i < 2; i = i + 1)
 	  begin
 	     n_p[i] = r_p[i];
 	     n_q[i] = r_q[i];
 	     n_lim[i] = r_lim[i];
 	  end
-	for(i = 0; i < 3; i = i + 1)
+	for(integer i = 0; i < 3; i = i + 1)
 	  begin
 	     n_slim[i] = r_slim[i];
 	  end
@@ -144,7 +142,7 @@ module slavio_timer(clk, reset, sel, is_store, addr, mask, wdata, rdata, sys_irq
 	t_q = 6'd0;
 	t = 0;
 
-	for(w = 0; w < 4; w = w + 1)
+	for(integer w = 0; w < 4; w = w + 1)
 	  begin
 	     if(sel & mask[4*w] & (w_sys | w_cpu))
 	       begin
@@ -329,7 +327,7 @@ module slavio_timer(clk, reset, sel, is_store, addr, mask, wdata, rdata, sys_irq
 	  end
 
 	/* the tick: from this cycle's count to the next cycle's */
-	for(i = 0; i < 2; i = i + 1)
+	for(integer i = 0; i < 2; i = i + 1)
 	  begin
 	     if(n_on[i])
 	       begin
@@ -361,13 +359,13 @@ module slavio_timer(clk, reset, sel, is_store, addr, mask, wdata, rdata, sys_irq
 	  begin
 	     /* qemu slavio_timer_reset: the system timer and CPU 0's counter
 	      * free-run (limit 0) from the reset */
-	     for(i = 0; i < 2; i = i + 1)
+	     for(integer i = 0; i < 2; i = i + 1)
 	       begin
 		  r_p[i] <= 54'd0;
 		  r_q[i] <= 6'd0;
 		  r_lim[i] <= 22'd0;
 	       end
-	     for(i = 0; i < 3; i = i + 1)
+	     for(integer i = 0; i < 3; i = i + 1)
 	       begin
 		  r_slim[i] <= 22'd0;
 	       end
@@ -384,13 +382,13 @@ module slavio_timer(clk, reset, sel, is_store, addr, mask, wdata, rdata, sys_irq
 	  end
 	else
 	  begin
-	     for(i = 0; i < 2; i = i + 1)
+	     for(integer i = 0; i < 2; i = i + 1)
 	       begin
 		  r_p[i] <= n_p[i];
 		  r_q[i] <= n_q[i];
 		  r_lim[i] <= n_lim[i];
 	       end
-	     for(i = 0; i < 3; i = i + 1)
+	     for(integer i = 0; i < 3; i = i + 1)
 	       begin
 		  r_slim[i] <= n_slim[i];
 	       end

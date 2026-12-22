@@ -188,6 +188,8 @@ module axi_is_the_worst_v1_0 #
    wire [4:0]					w_state; //5
    wire [3:0]					w_dstate, w_l2state,  w_axistate, w_l2rsp_state; //12
    wire [2:0]					w_istate; //3
+   wire [3:0]					w_istate4;   /* kodiak_soc's l1i_state is 4 bits; the readback keeps [2:0] */
+   assign w_istate = w_istate4[2:0];
    
 
    /* ---- cache performance counters: PIPELINED, deliberately ------------------
@@ -402,6 +404,9 @@ module axi_is_the_worst_v1_0 #
    wire [31:0]  w_scsi_dbg;          // shim debug viz (AXI PMU readback)
    // ---- ENET shim state: henry_soc publishes tx_req/rx_arm for debug readback ----
    wire [31:0]  w_enet_tx_req_seq, w_enet_tx_nbdp, w_enet_rx_arm_seq, w_enet_rx_nbdp;
+   /* declared ahead of first use (strict tools such as XSIM reject use before declaration) */
+   wire [31:0] w_ext_flush_stat;     // henry_soc -> S00_AXI read 0x25 [31:1]
+   wire [31:0] w_ext_flush_cycles;   // henry_soc -> S00_AXI read 0x24 [31:1]
    axi_is_the_worst_v1_0_S00_AXI # ( .C_S_AXI_DATA_WIDTH(C_S00_AXI_DATA_WIDTH), .C_S_AXI_ADDR_WIDTH(C_S00_AXI_ADDR_WIDTH))
    axi_is_the_worst_v1_0_S00_AXI_inst (
 				       .controlreg(w_controlreg),
@@ -426,9 +431,9 @@ module axi_is_the_worst_v1_0 #
 				       .rvstatus(w_rvstatus),
 				       .states(w_states),
 				       .sgi_mode(w_sgi_mode),				       
-				       .epc(w_epc64),
+				       .epc(w_epc),
 				       .status_reg(w_status_reg),
-				       .badvaddr(w_badvaddr64),
+				       .badvaddr(w_badvaddr),
 				       .wf_epc(w_wf_epc),
 				       .wf_badv(w_wf_badv),
 				       .wf_stat(w_wf_stat),
@@ -481,7 +486,7 @@ module axi_is_the_worst_v1_0 #
 				       .l1d_cache_hits(64'd0),
 				       .l2_cache_accesses(64'd0),
 				       .l2_cache_hits(64'd0),
-				       /*.l2_early_accesses(w_l2_early_accesses), */
+				       .l2_early_accesses(w_l2_early_accesses),
 				       .branch_faults('d0),
 				       .axi_busy(w_axi_busy),				       
 				       .dram_req_cnt(w_txn_cnt),
@@ -660,8 +665,6 @@ module axi_is_the_worst_v1_0 #
 
    
    
-   wire [31:0] w_ext_flush_stat;     // henry_soc -> S00_AXI read 0x25 [31:1]
-   wire [31:0] w_ext_flush_cycles;   // henry_soc -> S00_AXI read 0x24 [31:1]
    // SoC-level integration: kodiak_soc, the SPARCstation 20 (the superdupersparc
    // core + the SLAVIO misc/timer/interrupt-controller, ECC and IOMMU registers in
    // RTL).  RAM and the boot PROM go out on lane 0 of the M00 master; every other
@@ -803,7 +806,7 @@ module axi_is_the_worst_v1_0 #
 		 .got_ud(w_got_ud),
 		 .got_bad_addr(w_got_bad_addr),
 		 .core_state(w_state),
-		 .l1i_state(w_istate),
+		 .l1i_state(w_istate4),
 		 .l1d_state(w_dstate),
 		 .l2_state(w_l2state),
 		 .l2_rsp_state(w_l2rsp_state),

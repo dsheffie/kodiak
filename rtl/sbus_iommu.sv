@@ -74,8 +74,6 @@ module sbus_iommu(clk, reset, sel, is_store, addr, mask, wdata, rdata, ctrl, bas
    logic	t_sbcfg;
    logic [31:0] t_v;
    logic [31:0] t_wv;
-   integer	w;
-   integer	i;
 
    function logic [31:0] be_word(input logic [127:0] d, input integer w);
       logic [31:0] x;
@@ -93,7 +91,7 @@ module sbus_iommu(clk, reset, sel, is_store, addr, mask, wdata, rdata, ctrl, bas
 	n_afsr = r_afsr;
 	n_afar = r_afar;
 	n_aer = r_aer;
-	for(i = 0; i < 4; i = i + 1)
+	for(integer i = 0; i < 4; i = i + 1)
 	  begin
 	     n_sbcfg[i] = r_sbcfg[i];
 	  end
@@ -103,7 +101,7 @@ module sbus_iommu(clk, reset, sel, is_store, addr, mask, wdata, rdata, ctrl, bas
 	t_sbcfg = 1'b0;
 	t_v = 32'd0;
 	t_wv = 32'd0;
-	for(w = 0; w < 4; w = w + 1)
+	for(integer w = 0; w < 4; w = w + 1)
 	  begin
 	     t_r = {addr[13:4], 2'(w)};
 	     t_sbcfg = (t_r[11:2] == 10'h101);
@@ -180,7 +178,7 @@ module sbus_iommu(clk, reset, sel, is_store, addr, mask, wdata, rdata, ctrl, bas
 	     r_afsr <= IOMMU_AFSR_RESV;
 	     r_afar <= 32'd0;
 	     r_aer <= 32'd3;
-	     for(i = 0; i < 4; i = i + 1)
+	     for(integer i = 0; i < 4; i = i + 1)
 	       begin
 		  r_sbcfg[i] <= 32'd0;
 	       end
@@ -196,7 +194,7 @@ module sbus_iommu(clk, reset, sel, is_store, addr, mask, wdata, rdata, ctrl, bas
 	     r_afsr <= n_afsr;
 	     r_afar <= n_afar;
 	     r_aer <= n_aer;
-	     for(i = 0; i < 4; i = i + 1)
+	     for(integer i = 0; i < 4; i = i + 1)
 	       begin
 		  r_sbcfg[i] <= n_sbcfg[i];
 	       end
